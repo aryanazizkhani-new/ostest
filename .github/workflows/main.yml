@@ -1,0 +1,89 @@
+name: Build Pooya OS core.gz
+
+on:
+  workflow_dispatch:
+    inputs:
+      hostname:
+        description: "New hostname (default: pooyaos)"
+        required: true
+        default: "pooyaos"
+        type: string
+      issue_text:
+        description: "Full content for /etc/issue"
+        required: true
+        default: "Linux Core Pooya OS"
+        type: string
+      os_release:
+        description: "Full content for /etc/os-release"
+        required: true
+        default: "NAME=Pooya OS"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Get repository files
+        uses: actions/checkout@v4
+
+      - name: Check core.gz and show current identity files
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f core.gz || { echo "ERROR: core.gz is missing from the repository root."; exit 1; }
+          sudo apt-get update
+          sudo apt-get install -y cpio gzip
+
+          mkdir original
+          gzip -dc core.gz | (cd original && sudo cpio -idm --no-absolute-filenames)
+
+          echo "===== Current /etc/hostname ====="
+          cat original/etc/hostname 2>/dev/null || echo "(not found)"
+          echo
+          echo "===== Current /etc/issue ====="
+          cat original/etc/issue 2>/dev/null || echo "(not found)"
+          echo
+          echo "===== Current /etc/os-release ====="
+          cat original/etc/os-release 2>/dev/null || echo "(not found)"
+          echo
+
+      - name: Update identity and rebuild core.gz
+        shell: bash
+        env:
+          NEW_HOSTNAME: ${{ inputs.hostname }}
+          NEW_ISSUE: ${{ inputs.issue_text }}
+          NEW_OS_RELEASE: ${{ inputs.os_release }}
+        run: |
+          set -euo pipefail
+
+          mkdir rebuilt
+          gzip -dc core.gz | (cd rebuilt && sudo cpio -idm --no-absolute-filenames)
+
+          printf '%s\n' "$NEW_HOSTNAME" | sudo tee rebuilt/etc/hostname >/dev/null
+          printf '%s\n' "$NEW_ISSUE" | sudo tee rebuilt/etc/issue >/dev/null
+          printf '%s\n' "$NEW_OS_RELEASE" | sudo tee rebuilt/etc/os-release >/dev/null
+
+          sudo chown -R root:root rebuilt
+          cd rebuilt
+          sudo find . -print0 | sudo cpio --null -o -H newc --owner=0:0 | gzip -9 > ../core-pooya.gz
+          cd ..
+
+          gzip -t core-pooya.gz
+          mkdir verify
+          gzip -dc core-pooya.gz | (cd verify && sudo cpio -idm --no-absolute-filenames)
+
+          echo "===== Resulting identity files ====="
+          cat verify/etc/hostname
+          cat verify/etc/issue
+          cat verify/etc/os-release
+
+      - name: Upload rebuilt core.gz
+        uses: actions/upload-artifact@v4
+        with:
+          name: pooya-os-core
+          path: core-pooya.gz
+          if-no-files-found: error
